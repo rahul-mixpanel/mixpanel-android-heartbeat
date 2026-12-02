@@ -285,6 +285,15 @@ public class MixpanelAPI implements FeatureFlagDelegate {
             registerSuperProperties(options.getSuperProperties());
         }
 
+        mHeartbeats = new HeartbeatManager(
+                sPrefsLoader.loadPreferences(context, heartbeatPrefsName(token, options.getInstanceName()), null),
+                this::track);
+        if (hasOptedOutTracking()) {
+            mHeartbeats.clear();
+        } else {
+            mHeartbeats.recover();
+        }
+
         registerMixpanelActivityLifecycleCallbacks();
         registerForegroundTracking();
 
@@ -1041,6 +1050,111 @@ public class MixpanelAPI implements FeatureFlagDelegate {
             if (usePeople) {
                 mPeople.identify_people(distinctId);
             }
+        }
+    }
+
+    /**
+     * Equivalent to {@link #heartbeat(String, String, JSONObject, HeartbeatOptions)} with no
+     * properties and default options.
+     */
+    @Nullable
+    public String heartbeat(String eventName, @Nullable String contentId) {
+        return heartbeat(eventName, contentId, null, null);
+    }
+
+    /**
+     * Equivalent to {@link #heartbeat(String, String, JSONObject, HeartbeatOptions)} with default
+     * options.
+     */
+    @Nullable
+    public String heartbeat(String eventName, @Nullable String contentId, @Nullable JSONObject properties) {
+        return heartbeat(eventName, contentId, properties, null);
+    }
+
+    /**
+     * Records one beat of an ongoing activity, such as watching, listening, reading or waiting.
+     * Call it on a timer or a player tick. Beats with the same event name and content id (or the
+     * same {@link HeartbeatOptions.Builder#heartbeatId}) form one session. The SDK keeps a running
+     * total on the device and sends <b>one</b> event when no beat arrives for the timeout (30s by
+     * default), the app goes to the background, {@link #reset()} is called, or on the next launch
+     * if the process was killed.
+     *
+     * <p>The event carries the aggregated properties plus {@code $heartbeat_id},
+     * {@code $contentId}, {@code $duration} (seconds from first to last beat), {@code $heartbeats}
+     * and {@code $flush_reason}.
+     *
+     * <pre>{@code
+     * mixpanel.heartbeat("Video Watched", videoId, new JSONObject().put("rebuffer_ms", 120));
+     * }</pre>
+     *
+     * @param eventName  the event sent when the session ends
+     * @param contentId  what is being measured, such as a video or screen id; may be null
+     * @param properties properties combined across beats; see {@link HeartbeatOptions.Builder#reducer}
+     * @param options    optional session settings
+     * @return the session's heartbeat id, or null if nothing was recorded
+     */
+    @Nullable
+    public String heartbeat(String eventName, @Nullable String contentId,
+                            @Nullable JSONObject properties, @Nullable HeartbeatOptions options) {
+        if (hasOptedOutTracking()) return null;
+        try {
+            return mHeartbeats.beat(eventName, contentId, properties, options, false);
+        } catch (Exception e) {
+            MPLog.e(LOGTAG, "heartbeat failed", e);
+            return null;
+        }
+    }
+
+    /** Equivalent to {@link #startHeartbeat(String, String, JSONObject, HeartbeatOptions)} with defaults. */
+    @Nullable
+    public String startHeartbeat(String eventName, @Nullable String contentId) {
+        return startHeartbeat(eventName, contentId, null, null);
+    }
+
+    /**
+     * Starts a session that the SDK beats for you every 10 seconds (see
+     * {@link HeartbeatOptions.Builder#intervalSeconds}) until {@link #stopHeartbeat(String)}.
+     * Use it when there is no natural tick to call {@link #heartbeat} from. The session is also
+     * sent when the app goes to the background.
+     *
+     * <pre>{@code
+     * String id = mixpanel.startHeartbeat("Screen Viewed", "checkout", null, null);
+     * // ... later
+     * mixpanel.stopHeartbeat(id);
+     * }</pre>
+     *
+     * @return the session's heartbeat id, to pass to {@link #stopHeartbeat(String)}
+     */
+    @Nullable
+    public String startHeartbeat(String eventName, @Nullable String contentId,
+                                 @Nullable JSONObject properties, @Nullable HeartbeatOptions options) {
+        if (hasOptedOutTracking()) return null;
+        try {
+            return mHeartbeats.beat(eventName, contentId, properties, options, true);
+        } catch (Exception e) {
+            MPLog.e(LOGTAG, "startHeartbeat failed", e);
+            return null;
+        }
+    }
+
+    /** Equivalent to {@link #stopHeartbeat(String, JSONObject)} with no properties. */
+    public void stopHeartbeat(String heartbeatId) {
+        stopHeartbeat(heartbeatId, null);
+    }
+
+    /**
+     * Ends a heartbeat session now and sends its event with {@code $flush_reason} "stop". Works
+     * for sessions from both {@link #heartbeat} and {@link #startHeartbeat}.
+     *
+     * @param heartbeatId the id returned when the session began
+     * @param properties  final properties to combine before sending
+     */
+    public void stopHeartbeat(String heartbeatId, @Nullable JSONObject properties) {
+        if (hasOptedOutTracking()) return;
+        try {
+            mHeartbeats.stop(heartbeatId, properties);
+        } catch (Exception e) {
+            MPLog.e(LOGTAG, "stopHeartbeat failed", e);
         }
     }
 
@@ -1889,6 +2003,8 @@ public class MixpanelAPI implements FeatureFlagDelegate {
      * storage. Will not clear referrer information.
      */
     public void reset() {
+        // Open heartbeat sessions belong to the outgoing user, so send them first.
+        mHeartbeats.flushAll(HeartbeatManager.REASON_RESET);
         // Will clear distinct_ids, superProperties,
         // and waiting People Analytics properties. Will have no effect
         // on messages already queued to send with AnalyticsMessages.
@@ -1931,6 +2047,7 @@ public class MixpanelAPI implements FeatureFlagDelegate {
      * <p>This method will also remove any user-related information from the device.
      */
     public void optOutTracking() {
+        if (mHeartbeats != null) mHeartbeats.clear();
         getAnalyticsMessages().emptyTrackingQueues(new AnalyticsMessages.MixpanelDescription(mToken));
         if (getPeople().isIdentified()) {
             getPeople().deleteUser();
@@ -3003,6 +3120,7 @@ public class MixpanelAPI implements FeatureFlagDelegate {
     }
 
     /* package */ void onBackground() {
+        mHeartbeats.flushAll(HeartbeatManager.REASON_BACKGROUND);
         if (mConfig.getFlushOnBackground()) {
             flush();
         }
@@ -3141,6 +3259,11 @@ public class MixpanelAPI implements FeatureFlagDelegate {
 
     private static String storedPrefsName(String token, String instanceName) {
         return "com.mixpanel.android.mpmetrics.MixpanelAPI_"
+                + MPConfig.resolveInstanceKey(instanceName, token);
+    }
+
+    private static String heartbeatPrefsName(String token, String instanceName) {
+        return "com.mixpanel.android.mpmetrics.Heartbeats_"
                 + MPConfig.resolveInstanceKey(instanceName, token);
     }
 
@@ -4034,6 +4157,7 @@ public class MixpanelAPI implements FeatureFlagDelegate {
     private final PersistentIdentity mPersistentIdentity;
     private final Map<String, String> mDeviceInfo;
     private final Map<String, Long> mEventTimings;
+    private HeartbeatManager mHeartbeats;
     private MixpanelActivityLifecycleCallbacks mMixpanelActivityLifecycleCallbacks;
     private final SessionMetadata mSessionMetadata;
     private final FeatureFlagOptions mFeatureFlagOptions;

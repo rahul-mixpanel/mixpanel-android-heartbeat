@@ -84,6 +84,15 @@ fun LandingPage(navController: NavHostController) {
                 Text("Hierarchical Groups")
             }
             Button(
+                onClick = { navController.navigate("heartbeatPage") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(red = 123, green = 128, blue = 255)),
+            ) {
+                Text("Heartbeat")
+            }
+            Button(
                 onClick = { navController.navigate("autocaptureTestPage") },
                 modifier = Modifier
                     .fillMaxWidth()
