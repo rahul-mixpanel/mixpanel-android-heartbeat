@@ -51,4 +51,22 @@ Your properties are combined across beats. By default numbers are summed, string
 - **Opt-out.** Calls return `null` and open sessions are dropped.
 - **Limits.** At most 50 open sessions per instance, and lists are capped at 100 items.
 
-Code: `HeartbeatOptions.java` and `HeartbeatManager.java` in `analytics/src/main/java/com/mixpanel/android/mpmetrics/`. Tests: `HeartbeatTest.java`. Demo: **Heartbeat** on the demo app's landing page.
+## Known limitations
+
+- Sessions end when the app goes to the background. Audio that keeps playing in the background starts a new session on its next beat. That session is still saved, and recovered if the app is killed.
+- `$duration` runs from the first beat to the last, so a `heartbeat()` session undercounts by up to one tick.
+
+## Run the demo
+
+1. In `analytics/mixpaneldemo/src/main/java/com/mixpanel/mixpaneldemo/MainActivity.kt`, set `MIXPANEL_PROJECT_TOKEN` to your project token. **Don't commit it.** Put the placeholder back after building, or add a local pre-commit hook that rejects the token.
+2. Run `./gradlew :analytics:mixpaneldemo:installDebug`. The demo pins a **JDK 8** toolchain, so you need JDK 8 installed (Gradle can't download one on Apple Silicon).
+3. Open **Heartbeat** on the landing page. Tap **Play** and/or **Start reading**. End the sessions with **Next episode** and **Stop reading**, or by backgrounding the app, then tap **Flush queue**.
+
+## Status
+
+- `HeartbeatTest`: 14 Robolectric tests pass.
+- The full `:analytics:testDebugUnitTest` suite passes (546 tests). `animalsnifferRelease` passes, so only APIs available on minSdk 21 are used.
+- The demo page compiles (checked with JDK 17 because no JDK 8 is available). It hasn't been run on a device or emulator yet.
+- The same API has been run end to end on the iOS simulator (see `HEARTBEAT.md` in the Swift fork).
+
+Code: `HeartbeatOptions.java` and `HeartbeatManager.java` in `analytics/src/main/java/com/mixpanel/android/mpmetrics/`. Tests: `HeartbeatTest.java`. Demo: `analytics/mixpaneldemo/.../HeartbeatPage.kt`.
