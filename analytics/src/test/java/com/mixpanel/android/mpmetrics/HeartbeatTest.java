@@ -186,6 +186,90 @@ public class HeartbeatTest {
     }
 
     @Test
+    public void pausedTickSessionNeverTimesOutAndSkipsPausedTime() throws Exception {
+        final String id = mManager.beat("Video Watched", "v", null, null, false);
+        advance(10);
+        mManager.beat("Video Watched", "v", null, null, false);
+        advance(2);
+        mManager.pause(id);             // 12s active
+        advance(300);
+        assertTrue("paused sessions don't time out", mSent.isEmpty());
+
+        mManager.resume(id);
+        advance(5);
+        mManager.beat("Video Watched", "v", null, null, false);  // +5s
+        advance(3);
+        mManager.pause(id);             // +3s
+        advance(60);
+        // A beat on a paused session resumes it.
+        assertEquals(id, mManager.beat("Video Watched", "v", null, null, false));
+        advance(4);
+        mManager.stop(id, null);        // +4s
+
+        final JSONObject event = mSent.get(0);
+        assertEquals(24.0, event.getDouble("$duration"), 0.001);
+        assertEquals(5, event.getInt("$heartbeats"));
+        assertEquals("stop", event.getString("$flush_reason"));
+    }
+
+    @Test
+    public void resumedTickSessionTimesOutAgain() {
+        final String id = mManager.beat("E", "c", null, null, false);
+        mManager.pause(id);
+        advance(100);
+        mManager.resume(id);
+        advance(29);
+        assertTrue(mSent.isEmpty());
+        advance(1);
+        assertEquals(1, mSent.size());
+    }
+
+    @Test
+    public void pausedAutoBeatSessionStopsBeating() throws Exception {
+        final String id = mManager.beat("Read", "a", null, null, true);
+        advance(20);                    // 2 auto beats
+        mManager.pause(id);
+        advance(100);                   // none while paused
+        mManager.resume(id);
+        advance(10);                    // 1 more
+        mManager.stop(id, null);
+
+        final JSONObject event = mSent.get(0);
+        assertEquals(30.0, event.getDouble("$duration"), 0.001);
+        assertEquals(5, event.getInt("$heartbeats"));  // start + 3 auto + stop
+    }
+
+    @Test
+    public void pauseAndResumeIgnoreUnknownIdsAndPausedSessionsFlush() throws Exception {
+        mManager.pause("unknown");
+        mManager.resume("unknown");
+        mManager.pause(null);
+        final String id = mManager.beat("E", "c", null, null, false);
+        advance(7);
+        mManager.pause(id);
+        mManager.pause(id);             // no-op
+        advance(50);
+        mManager.flushAll(HeartbeatManager.REASON_BACKGROUND);
+        assertEquals(7.0, mSent.get(0).getDouble("$duration"), 0.001);
+    }
+
+    @Test
+    public void pausedSessionIsRecoveredWithItsActiveTime() throws Exception {
+        final String id = mManager.beat("Listen", "ep", null, null, false);
+        advance(6);
+        mManager.pause(id);
+        advance(100);
+        shadowOf(Looper.getMainLooper()).idle();
+
+        final HeartbeatManager relaunched = newManager();
+        relaunched.recover();
+        shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(1, mSent.size());
+        assertEquals("recovered", mSent.get(0).getString("$flush_reason"));
+        assertEquals(6.0, mSent.get(0).getDouble("$duration"), 0.001);
+    }
+
+    @Test
     public void newSessionAfterFlush() throws Exception {
         final String first = mManager.beat("E", "c", null, null, false);
         advance(30);

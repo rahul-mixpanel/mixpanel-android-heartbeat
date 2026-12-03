@@ -1159,6 +1159,37 @@ public class MixpanelAPI implements FeatureFlagDelegate {
     }
 
     /**
+     * Pauses a heartbeat session, e.g. when the user pauses a video. While paused the session
+     * doesn't time out, {@link #startHeartbeat} stops beating, and the time doesn't count toward
+     * {@code $duration}. The session is still sent on stop, background or reset.
+     *
+     * @param heartbeatId the id returned when the session began
+     */
+    public void pauseHeartbeat(String heartbeatId) {
+        if (hasOptedOutTracking()) return;
+        try {
+            mHeartbeats.pause(heartbeatId);
+        } catch (Exception e) {
+            MPLog.e(LOGTAG, "pauseHeartbeat failed", e);
+        }
+    }
+
+    /**
+     * Resumes a paused heartbeat session. A {@link #heartbeat} call for a paused session also
+     * resumes it.
+     *
+     * @param heartbeatId the id returned when the session began
+     */
+    public void resumeHeartbeat(String heartbeatId) {
+        if (hasOptedOutTracking()) return;
+        try {
+            mHeartbeats.resume(heartbeatId);
+        } catch (Exception e) {
+            MPLog.e(LOGTAG, "resumeHeartbeat failed", e);
+        }
+    }
+
+    /**
      * Begin timing of an event. Calling timeEvent("Thing") will not send an event, but when you
      * eventually call track("Thing"), your tracked event will be sent with a "$duration" property,
      * representing the number of seconds between your calls.

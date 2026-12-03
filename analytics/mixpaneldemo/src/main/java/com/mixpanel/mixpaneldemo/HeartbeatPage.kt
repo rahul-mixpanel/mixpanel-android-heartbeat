@@ -41,9 +41,10 @@ private val EPISODES = listOf("ep_812", "ep_813", "ep_814")
 
 /**
  * Two ways to use heartbeat:
- * - Tick: a fake player calls heartbeat() every 2s while playing. Pause for 30s, background the
- *   app or switch episodes and one "Episode Listened" event is sent per episode.
- * - Start/stop: startHeartbeat() beats on its own until stopHeartbeat().
+ * - Tick: a fake player calls heartbeat() every 2s while playing. Pause calls pauseHeartbeat(),
+ *   so the session stays open and paused time isn't counted. Background the app or switch
+ *   episodes and one "Episode Listened" event is sent per episode.
+ * - Start/stop: startHeartbeat() beats on its own until stopHeartbeat(), with pause/resume.
  */
 @Composable
 fun HeartbeatPage(navController: NavHostController) {
@@ -61,6 +62,7 @@ fun HeartbeatPage(navController: NavHostController) {
     var position by remember { mutableIntStateOf(0) }
     var playerSession by remember { mutableStateOf<String?>(null) }
     var readingSession by remember { mutableStateOf<String?>(null) }
+    var readingPaused by remember { mutableStateOf(false) }
 
     LaunchedEffect(playing, episode) {
         while (playing) {
@@ -100,9 +102,14 @@ fun HeartbeatPage(navController: NavHostController) {
             Text("Player (tick)", style = MaterialTheme.typography.titleMedium)
             Text("${EPISODES[episode]} · ${position}s · ${if (playing) "playing" else "paused"}")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { playing = !playing }) { Text(if (playing) "Pause" else "Play") }
+                Button(onClick = {
+                    playing = !playing
+                    if (playing) mixpanel.resumeHeartbeat(playerSession)
+                    else mixpanel.pauseHeartbeat(playerSession)
+                }) { Text(if (playing) "Pause" else "Play") }
                 OutlinedButton(onClick = {
                     playerSession?.let { mixpanel.stopHeartbeat(it) }
+                    playerSession = null
                     episode = (episode + 1) % EPISODES.size
                     position = 0
                 }) { Text("Next episode") }
@@ -112,17 +119,25 @@ fun HeartbeatPage(navController: NavHostController) {
             HorizontalDivider()
 
             Text("Reading (start/stop)", style = MaterialTheme.typography.titleMedium)
-            Button(
-                modifier = Modifier.fillMaxWidth(),
-                onClick = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
                     readingSession = readingSession?.let {
                         mixpanel.stopHeartbeat(it, JSONObject().put("finished", true))
                         null
                     } ?: mixpanel.startHeartbeat(
                         "Article Read", "article_42", JSONObject().put("section", "news"), null
                     )
-                }
-            ) { Text(if (readingSession == null) "Start reading" else "Stop reading") }
+                    readingPaused = false
+                }) { Text(if (readingSession == null) "Start reading" else "Stop reading") }
+                OutlinedButton(
+                    enabled = readingSession != null,
+                    onClick = {
+                        if (readingPaused) mixpanel.resumeHeartbeat(readingSession)
+                        else mixpanel.pauseHeartbeat(readingSession)
+                        readingPaused = !readingPaused
+                    }
+                ) { Text(if (readingPaused) "Resume" else "Pause") }
+            }
             Text("Session: ${readingSession ?: "none"}", style = MaterialTheme.typography.bodySmall)
 
             HorizontalDivider()
