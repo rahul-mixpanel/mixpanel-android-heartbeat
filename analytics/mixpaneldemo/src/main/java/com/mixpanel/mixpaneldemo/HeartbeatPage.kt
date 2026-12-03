@@ -61,7 +61,7 @@ private val VIDEOS = listOf(
 )
 private const val EVENT = "Video Watched"
 private val SHOWN = setOf(
-    "\$heartbeat_id", "\$contentId", "\$duration", "\$heartbeats", "\$flush_reason", "title",
+    "\$heartbeat_id", "\$contentId", "\$duration", "\$paused_duration", "\$heartbeats", "\$flush_reason", "title",
     "quality", "quality_changes", "seeks", "max_position_s", "paused_s", "player_state", "completed",
 )
 

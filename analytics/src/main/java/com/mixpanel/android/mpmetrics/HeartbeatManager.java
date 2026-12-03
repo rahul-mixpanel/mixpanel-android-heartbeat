@@ -190,7 +190,9 @@ class HeartbeatManager {
     void flushAll(String reason) {
         final List<JSONObject> events = new ArrayList<>();
         synchronized (mLock) {
+            final long now = mClock.now();
             for (Session session : new ArrayList<>(mSessions.values())) {
+                session.touchPaused(now);
                 events.add(end(session, reason));
             }
         }
@@ -253,7 +255,7 @@ class HeartbeatManager {
             if (mSessions.get(session.key) != session) return;
             final long now = mClock.now();
             if (session.paused) {
-                session.pauseTick();
+                session.pauseTick(now);
                 schedule(session);
                 persist(session);
             } else if (session.autoBeat) {
@@ -336,6 +338,8 @@ class HeartbeatManager {
         long lastBeat;
         boolean paused;
         JSONObject pauseProps;   // folded in on each tick while paused
+        long pausedAt;           // start of the current pause
+        long pausedMillis;       // finished pauses
         int beats;
 
         Session(String key, String eventName, String contentId, HeartbeatOptions options, long now) {
@@ -379,18 +383,21 @@ class HeartbeatManager {
             if (paused) return;
             lastBeat = Math.max(lastBeat, now);
             activeMillis += Math.max(0L, now - start);
+            pausedAt = now;
             paused = true;
         }
 
         void resume(long now) {
             if (!paused) return;
             paused = false;
+            pausedMillis += Math.max(0L, now - pausedAt);
             start = now;
             lastBeat = Math.max(lastBeat, now);
         }
 
         /** Pause tick: numbers in pauseProps are added, everything else replaced. */
-        void pauseTick() {
+        void pauseTick(long now) {
+            touchPaused(now);
             if (pauseProps == null) return;
             final Iterator<String> keys = pauseProps.keys();
             while (keys.hasNext()) {
@@ -424,6 +431,19 @@ class HeartbeatManager {
         // Active time: completed stretches plus the open one, up to the last beat.
         long durationMillis() {
             return activeMillis + (paused ? 0L : Math.max(0L, lastBeat - start));
+        }
+
+        // Paused time: finished pauses plus an open one, up to the last time the session was seen.
+        long pausedDurationMillis() {
+            return pausedMillis + (paused ? Math.max(0L, lastBeat - pausedAt) : 0L);
+        }
+
+        /**
+         * Marks a paused session as still open at {@code now}, so an open pause counts up to here.
+         * Doesn't touch {@code $duration}, which ignores lastBeat while paused.
+         */
+        void touchPaused(long now) {
+            if (paused) lastBeat = Math.max(lastBeat, now);
         }
 
         private void merge(String name, Object value) throws JSONException {
@@ -530,6 +550,7 @@ class HeartbeatManager {
                 event.put("$heartbeat_id", id);
                 if (contentId != null) event.put("$contentId", contentId);
                 event.put("$duration", durationMillis() / 1000.0);
+                event.put("$paused_duration", pausedDurationMillis() / 1000.0);
                 event.put("$heartbeats", beats);
                 event.put("$flush_reason", reason);
                 event.put("time", lastBeat);
@@ -558,6 +579,8 @@ class HeartbeatManager {
                     .put("start", start)
                     .put("active", activeMillis)
                     .put("paused", paused)
+                    .put("pausedAt", pausedAt)
+                    .put("pausedTotal", pausedMillis)
                     .putOpt("pauseProps", pauseProps)
                     .put("last", lastBeat)
                     .put("beats", beats)
@@ -583,6 +606,8 @@ class HeartbeatManager {
             s.paused = json.optBoolean("paused");
             s.pauseProps = json.optJSONObject("pauseProps");
             s.lastBeat = json.getLong("last");
+            s.pausedAt = json.optLong("pausedAt", s.lastBeat);
+            s.pausedMillis = json.optLong("pausedTotal");
             s.beats = json.getInt("beats");
             final JSONObject counts = json.getJSONObject("counts");
             for (Iterator<String> it = counts.keys(); it.hasNext(); ) {

@@ -83,6 +83,7 @@ public class HeartbeatTest {
         assertEquals(id, event.getString("$heartbeat_id"));
         assertEquals("ep_1", event.getString("$contentId"));
         assertEquals(20.0, event.getDouble("$duration"), 0.001);
+        assertEquals(0.0, event.getDouble("$paused_duration"), 0.001);
         assertEquals(3, event.getInt("$heartbeats"));
         assertEquals(650, event.getLong("rebuffer_ms"));
         assertEquals("timeout", event.getString("$flush_reason"));
@@ -206,6 +207,7 @@ public class HeartbeatTest {
 
         final JSONObject event = mSent.get(0);
         assertEquals(20.0, event.getDouble("$duration"), 0.001);
+        assertEquals(310.0, event.getDouble("$paused_duration"), 0.001);
         assertEquals(5, event.getInt("$heartbeats"));
         assertEquals(1, event.getInt("seeks"));
         assertEquals("stop", event.getString("$flush_reason"));
@@ -224,6 +226,7 @@ public class HeartbeatTest {
 
         final JSONObject event = mSent.get(0);
         assertEquals(30, event.getInt("paused_s"));
+        assertEquals("exact, not rounded to ticks", 35.0, event.getDouble("$paused_duration"), 0.001);
         assertEquals("playing", event.getString("state"));
         assertEquals(24.0, event.getDouble("$duration"), 0.001);
         assertEquals(3, event.getInt("$heartbeats"));
@@ -253,6 +256,7 @@ public class HeartbeatTest {
 
         final JSONObject event = mSent.get(0);
         assertEquals(30.0, event.getDouble("$duration"), 0.001);
+        assertEquals(100.0, event.getDouble("$paused_duration"), 0.001);
         assertEquals(5, event.getInt("$heartbeats"));  // start + 3 auto + stop
     }
 
@@ -268,6 +272,8 @@ public class HeartbeatTest {
         advance(50);
         mManager.flushAll(HeartbeatManager.REASON_BACKGROUND);
         assertEquals(7.0, mSent.get(0).getDouble("$duration"), 0.001);
+        assertEquals("open pause counts up to the flush",
+                50.0, mSent.get(0).getDouble("$paused_duration"), 0.001);
     }
 
     @Test
@@ -284,6 +290,8 @@ public class HeartbeatTest {
         assertEquals(1, mSent.size());
         assertEquals("recovered", mSent.get(0).getString("$flush_reason"));
         assertEquals(6.0, mSent.get(0).getDouble("$duration"), 0.001);
+        assertEquals("up to the last pause tick saved before the kill",
+                100.0, mSent.get(0).getDouble("$paused_duration"), 0.001);
     }
 
     // Manual beats by id

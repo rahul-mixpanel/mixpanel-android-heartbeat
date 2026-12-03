@@ -26,7 +26,7 @@ mixpanel.heartbeat("Video Watched", null, new JSONObject().put("seeks", 1),
         new HeartbeatOptions.Builder().heartbeatId(id).build());
 ```
 
-Pause and resume. Paused time isn't counted, and while paused the timer keeps ticking and adds the properties you pass on every tick (numbers incremented, strings replaced):
+Pause and resume. Paused time isn't counted in `$duration` and is sent as `$paused_duration`. While paused the timer keeps ticking and adds the properties you pass on every tick (numbers incremented, strings replaced):
 
 ```java
 mixpanel.pauseHeartbeat(id, new JSONObject().put("paused_s", 10).put("player_state", "paused"));
@@ -58,6 +58,7 @@ MixpanelAPI.getInstance(context, token, false,
 | `$heartbeat_id` | The session id: yours if you passed one, otherwise a UUID. Returned by every call. |
 | `$contentId` | The content id you passed, if any. |
 | `$duration` | Active seconds from the first beat to the last, not counting paused time. |
+| `$paused_duration` | Seconds spent paused, exact (not rounded to pause ticks). An open pause counts up to the stop or flush, or to the last pause tick saved before a kill. `0` if never paused. |
 | `$heartbeats` | Number of beats. Pause ticks aren't beats. |
 | `$flush_reason` | `timeout`, `stop`, `background`, `reset` or `recovered`. |
 | `time`, `$insert_id` | The time of the last beat, and a stable id so retries are deduplicated. |
