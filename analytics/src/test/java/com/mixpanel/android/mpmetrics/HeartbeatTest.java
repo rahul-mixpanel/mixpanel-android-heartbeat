@@ -191,31 +191,48 @@ public class HeartbeatTest {
         advance(10);
         mManager.beat("Video Watched", "v", null, null, false);
         advance(2);
-        mManager.pause(id);             // 12s active
+        mManager.pause(id, null);       // 12s active
         advance(300);
         assertTrue("paused sessions don't time out", mSent.isEmpty());
 
+        // A beat while paused is recorded but doesn't resume or add time.
+        assertEquals(id, mManager.beat("Video Watched", "v", props("seeks", 1), null, false));
+        advance(10);
         mManager.resume(id);
         advance(5);
         mManager.beat("Video Watched", "v", null, null, false);  // +5s
         advance(3);
-        mManager.pause(id);             // +3s
-        advance(60);
-        // A beat on a paused session resumes it.
-        assertEquals(id, mManager.beat("Video Watched", "v", null, null, false));
-        advance(4);
-        mManager.stop(id, null);        // +4s
+        mManager.stop(id, null);        // +3s
 
         final JSONObject event = mSent.get(0);
-        assertEquals(24.0, event.getDouble("$duration"), 0.001);
+        assertEquals(20.0, event.getDouble("$duration"), 0.001);
         assertEquals(5, event.getInt("$heartbeats"));
+        assertEquals(1, event.getInt("seeks"));
         assertEquals("stop", event.getString("$flush_reason"));
+    }
+
+    @Test
+    public void pauseTicksIncrementNumbersAndReplaceStrings() throws Exception {
+        final String id = mManager.beat("Video Watched", "v", props("state", "playing"), null, false);
+        advance(4);
+        mManager.pause(id, props("paused_s", 10, "state", "paused"));
+        advance(35);                    // 3 pause ticks at the 10s interval
+        mManager.resume(id);
+        advance(20);                    // no more pause ticks after resume
+        mManager.beat("Video Watched", "v", props("state", "playing"), null, false);
+        mManager.stop(id, null);
+
+        final JSONObject event = mSent.get(0);
+        assertEquals(30, event.getInt("paused_s"));
+        assertEquals("playing", event.getString("state"));
+        assertEquals(24.0, event.getDouble("$duration"), 0.001);
+        assertEquals(3, event.getInt("$heartbeats"));
     }
 
     @Test
     public void resumedTickSessionTimesOutAgain() {
         final String id = mManager.beat("E", "c", null, null, false);
-        mManager.pause(id);
+        mManager.pause(id, null);
         advance(100);
         mManager.resume(id);
         advance(29);
@@ -228,7 +245,7 @@ public class HeartbeatTest {
     public void pausedAutoBeatSessionStopsBeating() throws Exception {
         final String id = mManager.beat("Read", "a", null, null, true);
         advance(20);                    // 2 auto beats
-        mManager.pause(id);
+        mManager.pause(id, null);
         advance(100);                   // none while paused
         mManager.resume(id);
         advance(10);                    // 1 more
@@ -241,13 +258,13 @@ public class HeartbeatTest {
 
     @Test
     public void pauseAndResumeIgnoreUnknownIdsAndPausedSessionsFlush() throws Exception {
-        mManager.pause("unknown");
+        mManager.pause("unknown", null);
         mManager.resume("unknown");
-        mManager.pause(null);
+        mManager.pause(null, null);
         final String id = mManager.beat("E", "c", null, null, false);
         advance(7);
-        mManager.pause(id);
-        mManager.pause(id);             // no-op
+        mManager.pause(id, null);
+        mManager.pause(id, null);       // no-op
         advance(50);
         mManager.flushAll(HeartbeatManager.REASON_BACKGROUND);
         assertEquals(7.0, mSent.get(0).getDouble("$duration"), 0.001);
@@ -257,7 +274,7 @@ public class HeartbeatTest {
     public void pausedSessionIsRecoveredWithItsActiveTime() throws Exception {
         final String id = mManager.beat("Listen", "ep", null, null, false);
         advance(6);
-        mManager.pause(id);
+        mManager.pause(id, null);
         advance(100);
         shadowOf(Looper.getMainLooper()).idle();
 
@@ -267,6 +284,97 @@ public class HeartbeatTest {
         assertEquals(1, mSent.size());
         assertEquals("recovered", mSent.get(0).getString("$flush_reason"));
         assertEquals(6.0, mSent.get(0).getDouble("$duration"), 0.001);
+    }
+
+    // Manual beats by id
+
+    @Test
+    public void manualBeatJoinsRunningSessionByGeneratedId() throws Exception {
+        final String id = mManager.beat("Video Watched", "v1", props("seeks", 0), null, true);
+        advance(5);
+        final HeartbeatOptions byId = new HeartbeatOptions.Builder().heartbeatId(id).build();
+        assertEquals(id, mManager.beat("Player State", null, props("seeks", 1, "state", "buffering"), byId, false));
+        advance(5);                     // auto beat still lands at 10s, not 15s
+        mManager.beat("Player State", null, props("seeks", 1), byId, false);
+        mManager.stop(id, null);
+
+        assertEquals(1, mSent.size());
+        final JSONObject event = mSent.get(0);
+        assertEquals("Video Watched", event.getString("event"));
+        assertEquals(id, event.getString("$heartbeat_id"));
+        assertEquals(2, event.getInt("seeks"));
+        assertEquals("buffering", event.getString("state"));
+        assertEquals(5, event.getInt("$heartbeats"));  // start + 2 manual + 1 auto + stop
+        assertEquals(10.0, event.getDouble("$duration"), 0.001);
+    }
+
+    @Test
+    public void manualBeatDoesNotResetAutoBeatInterval() {
+        final String id = mManager.beat("Read", "a", null, null, true);
+        final HeartbeatOptions byId = new HeartbeatOptions.Builder().heartbeatId(id).build();
+        for (int i = 0; i < 4; i++) {
+            advance(3);
+            mManager.beat("Read", null, null, byId, false);
+        }
+        // 12s in: the 10s auto beat must have happened despite manual beats every 3s.
+        mManager.stop(id, null);
+        assertEquals(7, mSent.get(0).optInt("$heartbeats"));  // start + 4 manual + 1 auto + stop
+    }
+
+    // Suspension
+
+    @Test
+    public void lateTickSessionEndsAtItsLastBeat() throws Exception {
+        final FakeClock clock = new FakeClock(0);
+        final HeartbeatManager manager = fakeClockManager(clock);
+        manager.beat("E", "c", null, null, false);
+        clock.now = 5_000;
+        manager.beat("E", "c", null, null, false);
+        clock.now = 3_605_000;          // an hour later; the timer was held up and hasn't fired
+        final String next = manager.beat("E", "c", null, null, false);
+
+        assertEquals(1, mSent.size());
+        assertEquals("timeout", mSent.get(0).getString("$flush_reason"));
+        assertEquals(5.0, mSent.get(0).getDouble("$duration"), 0.001);
+        assertNotEquals(mSent.get(0).getString("$heartbeat_id"), next);
+    }
+
+    @Test
+    public void autoBeatSessionSkipsSuspendedGap() throws Exception {
+        final FakeClock clock = new FakeClock(0);
+        final HeartbeatManager manager = fakeClockManager(clock);
+        final String id = manager.beat("Read", "a", null, null, true);
+        clock.now = 10_000;
+        advance(10);                    // auto beat at 10s
+        clock.now = 3_600_000;          // suspended for an hour
+        advance(10);                    // the next auto beat sees the gap
+        clock.now = 3_604_000;
+        manager.stop(id, null);
+
+        assertEquals(14.0, mSent.get(0).getDouble("$duration"), 0.001);
+    }
+
+    private HeartbeatManager fakeClockManager(HeartbeatManager.Clock clock) {
+        return new HeartbeatManager(mPrefs, (name, p) -> {
+            try {
+                mSent.add(new JSONObject(p.toString()).put("event", name));
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        }, Looper.getMainLooper(), clock);
+    }
+
+    private static final class FakeClock implements HeartbeatManager.Clock {
+        long now;
+
+        FakeClock(long now) {
+            this.now = now;
+        }
+
+        @Override
+        public long now() {
+            return now;
+        }
     }
 
     @Test
@@ -345,11 +453,31 @@ public class HeartbeatTest {
 
         assertNotNull(mixpanel.heartbeat("Watch", "v1", props("n", 1)));
         mixpanel.onBackground();
+        assertTrue("sessions stay open on background by default", tracked.isEmpty());
+        mixpanel.reset();
         assertEquals(1, tracked.size());
         assertEquals("Watch", tracked.get(0));
 
         mixpanel.optOutTracking();
         assertNull(mixpanel.heartbeat("Watch", "v1"));
         assertNull(mixpanel.startHeartbeat("Watch", "v1"));
+    }
+
+    @Test
+    public void flushOnBackgroundOption() throws Exception {
+        final List<String> tracked = new ArrayList<>();
+        final MixpanelAPI mixpanel = new TestUtils.CleanMixpanelAPI(
+                ApplicationProvider.getApplicationContext(),
+                new TestUtils.EmptyPreferences(ApplicationProvider.getApplicationContext()),
+                "heartbeat-token-" + UUID.randomUUID(),
+                new MixpanelOptions.Builder().heartbeatFlushOnBackground(true).build()) {
+            @Override
+            public void track(String eventName, JSONObject properties) {
+                if (properties != null && properties.has("$heartbeat_id")) tracked.add(eventName);
+            }
+        };
+        mixpanel.heartbeat("Watch", "v1");
+        mixpanel.onBackground();
+        assertEquals(1, tracked.size());
     }
 }

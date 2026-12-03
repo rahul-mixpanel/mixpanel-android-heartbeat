@@ -212,6 +212,7 @@ public class MixpanelAPI implements FeatureFlagDelegate {
         // Set before the stored preferences load, whose listener sends people updates queued
         // before identify to the endpoint this flag picks
         mHierarchicalGroups = options.isHierarchicalGroups();
+        mHeartbeatFlushOnBackground = options.isHeartbeatFlushOnBackground();
 
         // Apply custom server URL before AnalyticsMessages is created so that early network
         // requests (e.g., ad-blocker checks) use the correct host. ProxyServerInteractor, if
@@ -1076,12 +1077,17 @@ public class MixpanelAPI implements FeatureFlagDelegate {
      * Call it on a timer or a player tick. Beats with the same event name and content id (or the
      * same {@link HeartbeatOptions.Builder#heartbeatId}) form one session. The SDK keeps a running
      * total on the device and sends <b>one</b> event when no beat arrives for the timeout (30s by
-     * default), the app goes to the background, {@link #reset()} is called, or on the next launch
-     * if the process was killed.
+     * default), {@link #reset()} is called, on the next launch if the process was killed, or on
+     * background if {@link MixpanelOptions.Builder#heartbeatFlushOnBackground} is set.
+     *
+     * <p>To add a beat to a session that is already running, such as one from
+     * {@link #startHeartbeat} on a player state change, pass its id as
+     * {@link HeartbeatOptions.Builder#heartbeatId}. The beat joins that session (the event name and
+     * content id are then ignored) and doesn't change its interval or timeout.
      *
      * <p>The event carries the aggregated properties plus {@code $heartbeat_id},
-     * {@code $contentId}, {@code $duration} (seconds from first to last beat), {@code $heartbeats}
-     * and {@code $flush_reason}.
+     * {@code $contentId}, {@code $duration} (active seconds from first to last beat),
+     * {@code $heartbeats} and {@code $flush_reason}.
      *
      * <pre>{@code
      * mixpanel.heartbeat("Video Watched", videoId, new JSONObject().put("rebuffer_ms", 120));
@@ -1114,8 +1120,7 @@ public class MixpanelAPI implements FeatureFlagDelegate {
     /**
      * Starts a session that the SDK beats for you every 10 seconds (see
      * {@link HeartbeatOptions.Builder#intervalSeconds}) until {@link #stopHeartbeat(String)}.
-     * Use it when there is no natural tick to call {@link #heartbeat} from. The session is also
-     * sent when the app goes to the background.
+     * Use it when there is no natural tick to call {@link #heartbeat} from.
      *
      * <pre>{@code
      * String id = mixpanel.startHeartbeat("Screen Viewed", "checkout", null, null);
@@ -1158,25 +1163,38 @@ public class MixpanelAPI implements FeatureFlagDelegate {
         }
     }
 
+    /** Equivalent to {@link #pauseHeartbeat(String, JSONObject)} with no properties. */
+    public void pauseHeartbeat(String heartbeatId) {
+        pauseHeartbeat(heartbeatId, null);
+    }
+
     /**
-     * Pauses a heartbeat session, e.g. when the user pauses a video. While paused the session
-     * doesn't time out, {@link #startHeartbeat} stops beating, and the time doesn't count toward
-     * {@code $duration}. The session is still sent on stop, background or reset.
+     * Pauses a heartbeat session, e.g. when the user pauses a video. Paused time doesn't count
+     * toward {@code $duration} and the session doesn't time out. Its timer keeps ticking every
+     * interval until {@link #resumeHeartbeat} or {@link #stopHeartbeat}, and each tick adds
+     * {@code properties} to the session: numbers are incremented by the given value and strings
+     * replaced.
+     *
+     * <pre>{@code
+     * // Counts 10s pause ticks into paused_s
+     * mixpanel.pauseHeartbeat(id, new JSONObject().put("paused_s", 10).put("state", "paused"));
+     * }</pre>
      *
      * @param heartbeatId the id returned when the session began
+     * @param properties  properties added on each tick while paused; may be null
      */
-    public void pauseHeartbeat(String heartbeatId) {
+    public void pauseHeartbeat(String heartbeatId, @Nullable JSONObject properties) {
         if (hasOptedOutTracking()) return;
         try {
-            mHeartbeats.pause(heartbeatId);
+            mHeartbeats.pause(heartbeatId, properties);
         } catch (Exception e) {
             MPLog.e(LOGTAG, "pauseHeartbeat failed", e);
         }
     }
 
     /**
-     * Resumes a paused heartbeat session. A {@link #heartbeat} call for a paused session also
-     * resumes it.
+     * Resumes a paused heartbeat session. Beats sent to a paused session are recorded but don't
+     * resume it.
      *
      * @param heartbeatId the id returned when the session began
      */
@@ -3151,7 +3169,7 @@ public class MixpanelAPI implements FeatureFlagDelegate {
     }
 
     /* package */ void onBackground() {
-        mHeartbeats.flushAll(HeartbeatManager.REASON_BACKGROUND);
+        if (mHeartbeatFlushOnBackground) mHeartbeats.flushAll(HeartbeatManager.REASON_BACKGROUND);
         if (mConfig.getFlushOnBackground()) {
             flush();
         }
@@ -4194,6 +4212,7 @@ public class MixpanelAPI implements FeatureFlagDelegate {
     private final FeatureFlagOptions mFeatureFlagOptions;
     private final Set<String> mExcludeProperties;
     private final boolean mHierarchicalGroups;
+    private final boolean mHeartbeatFlushOnBackground;
     // Held here because FeatureFlagManager keeps only a weak reference to its delegate
     private final FeatureFlagDelegate mFlagsDelegate = new FlagsDelegate();
     private FeatureFlagManager mFeatureFlagManager;

@@ -95,26 +95,46 @@ class HeartbeatManager {
                 ? "id:" + options.getHeartbeatId()
                 : eventName + '\u0000' + (contentId == null ? "" : contentId);
 
+        JSONObject expired = null;
+        final String id;
         synchronized (mLock) {
-            Session session = mSessions.get(key);
-            if (session == null) {
+            final long now = mClock.now();
+            // A custom id finds any open session with that id, including an SDK-generated one.
+            Session session = options.getHeartbeatId() != null
+                    ? find(options.getHeartbeatId()) : mSessions.get(key);
+            if (session != null && session.expired(now)) {
+                // Its timer was held up (e.g. the app was suspended); it ended at its last beat.
+                expired = end(session, REASON_TIMEOUT);
+                session = null;
+            }
+            final boolean isNew = session == null;
+            if (isNew) {
                 if (mSessions.size() >= MAX_SESSIONS) {
                     MPLog.w(LOGTAG, "Too many open heartbeat sessions; dropping " + eventName);
-                    return null;
+                    id = null;
+                } else {
+                    session = new Session(key, eventName, contentId, options, now);
+                    mSessions.put(key, session);
+                    id = session.id;
                 }
-                session = new Session(key, eventName, contentId, options, mClock.now());
-                mSessions.put(key, session);
+            } else {
+                id = session.id;
             }
-            session.resume(mClock.now());
-            if (autoBeat && !session.autoBeat) {
-                session.autoBeat = true;
-                session.intervalMillis = options.getIntervalMillis();
+            if (session != null) {
+                final boolean startsAutoBeat = autoBeat && !session.autoBeat;
+                if (startsAutoBeat) {
+                    session.autoBeat = true;
+                    session.intervalMillis = options.getIntervalMillis();
+                }
+                session.skipGap(now);
+                session.record(now, properties);
+                // A manual beat into an auto-beat or paused session keeps that session's cadence.
+                if (isNew || startsAutoBeat || (!session.autoBeat && !session.paused)) schedule(session);
+                persist(session);
             }
-            session.record(mClock.now(), properties);
-            schedule(session);
-            persist(session);
-            return session.id;
         }
+        send(expired);
+        return id;
     }
 
     /** Ends the session with this heartbeat id and sends it now. */
@@ -130,14 +150,25 @@ class HeartbeatManager {
         send(event);
     }
 
-    /** Stops the clock for a session: no timeout, no auto beats, no {@code $duration}. */
-    void pause(String heartbeatId) {
+    /**
+     * Stops counting time for a session. Until resumed or stopped it doesn't time out, and every
+     * interval its timer folds {@code properties} in (numbers incremented, strings replaced).
+     */
+    void pause(String heartbeatId, JSONObject properties) {
         if (heartbeatId == null) return;
+        final JSONObject pauseProps;
+        try {
+            pauseProps = properties == null ? null : new JSONObject(properties.toString());
+        } catch (JSONException e) {
+            MPLog.w(LOGTAG, "Could not read pause properties", e);
+            return;
+        }
         synchronized (mLock) {
             final Session session = findOpen(heartbeatId);
-            if (session == null || session.paused) return;
+            if (session == null) return;
             session.pause(mClock.now());
-            mHandler.removeCallbacksAndMessages(session);
+            session.pauseProps = pauseProps;
+            schedule(session);
             persist(session);
         }
     }
@@ -149,6 +180,7 @@ class HeartbeatManager {
             final Session session = findOpen(heartbeatId);
             if (session == null || !session.paused) return;
             session.resume(mClock.now());
+            session.pauseProps = null;
             schedule(session);
             persist(session);
         }
@@ -210,16 +242,23 @@ class HeartbeatManager {
     // Must hold mLock. One pending timer per session, tagged with the session as its token.
     private void schedule(final Session session) {
         mHandler.removeCallbacksAndMessages(session);
-        final long delay = session.autoBeat ? session.intervalMillis : session.timeoutMillis;
+        final long delay = session.autoBeat || session.paused
+                ? session.intervalMillis : session.timeoutMillis;
         mHandler.postAtTime(() -> onTimer(session), session, SystemClock.uptimeMillis() + delay);
     }
 
     private void onTimer(Session session) {
         JSONObject event = null;
         synchronized (mLock) {
-            if (mSessions.get(session.key) != session || session.paused) return;
-            if (session.autoBeat) {
-                session.record(mClock.now(), null);
+            if (mSessions.get(session.key) != session) return;
+            final long now = mClock.now();
+            if (session.paused) {
+                session.pauseTick();
+                schedule(session);
+                persist(session);
+            } else if (session.autoBeat) {
+                session.skipGap(now);
+                session.record(now, null);
                 schedule(session);
                 persist(session);
             } else {
@@ -246,12 +285,18 @@ class HeartbeatManager {
     }
 
     // Must hold mLock.
-    private Session findOpen(String heartbeatId) {
+    private Session find(String heartbeatId) {
         for (Session session : mSessions.values()) {
             if (session.id.equals(heartbeatId)) return session;
         }
-        MPLog.w(LOGTAG, "No open heartbeat session " + heartbeatId);
         return null;
+    }
+
+    // Must hold mLock.
+    private Session findOpen(String heartbeatId) {
+        final Session session = find(heartbeatId);
+        if (session == null) MPLog.w(LOGTAG, "No open heartbeat session " + heartbeatId);
+        return session;
     }
 
     private void send(JSONObject event) {
@@ -290,6 +335,7 @@ class HeartbeatManager {
         long activeMillis;   // time counted before the current stretch
         long lastBeat;
         boolean paused;
+        JSONObject pauseProps;   // folded in on each tick while paused
         int beats;
 
         Session(String key, String eventName, String contentId, HeartbeatOptions options, long now) {
@@ -341,6 +387,38 @@ class HeartbeatManager {
             paused = false;
             start = now;
             lastBeat = Math.max(lastBeat, now);
+        }
+
+        /** Pause tick: numbers in pauseProps are added, everything else replaced. */
+        void pauseTick() {
+            if (pauseProps == null) return;
+            final Iterator<String> keys = pauseProps.keys();
+            while (keys.hasNext()) {
+                final String name = keys.next();
+                try {
+                    final Object value = pauseProps.get(name);
+                    final Object current = props.opt(name);
+                    props.put(name, value instanceof Number && current instanceof Number
+                            ? add((Number) current, (Number) value) : copy(value));
+                } catch (JSONException e) {
+                    MPLog.w(LOGTAG, "Skipping heartbeat property " + name, e);
+                }
+            }
+        }
+
+        /** A tick session whose timeout passed without its timer firing. */
+        boolean expired(long now) {
+            return !paused && !autoBeat && now - lastBeat >= timeoutMillis;
+        }
+
+        /**
+         * An auto-beat session that missed beats was suspended with the app; leave that gap out
+         * of {@code $duration} instead of counting it as activity.
+         */
+        void skipGap(long now) {
+            if (paused || !autoBeat || now - lastBeat <= 2 * intervalMillis) return;
+            activeMillis += Math.max(0L, lastBeat - start);
+            start = now;
         }
 
         // Active time: completed stretches plus the open one, up to the last beat.
@@ -480,6 +558,7 @@ class HeartbeatManager {
                     .put("start", start)
                     .put("active", activeMillis)
                     .put("paused", paused)
+                    .putOpt("pauseProps", pauseProps)
                     .put("last", lastBeat)
                     .put("beats", beats)
                     .put("reducers", reducerJson)
@@ -502,6 +581,7 @@ class HeartbeatManager {
             s.start = json.getLong("start");
             s.activeMillis = json.optLong("active");
             s.paused = json.optBoolean("paused");
+            s.pauseProps = json.optJSONObject("pauseProps");
             s.lastBeat = json.getLong("last");
             s.beats = json.getInt("beats");
             final JSONObject counts = json.getJSONObject("counts");

@@ -37,6 +37,7 @@ public class MixpanelOptions {
     private final ProxyServerInteractor proxyServerInteractor;
     private final Set<String> excludeProperties;
     private final boolean hierarchicalGroups;
+    private final boolean heartbeatFlushOnBackground;
 
     private MixpanelOptions(Builder builder) {
         this.instanceName = builder.instanceName;
@@ -49,6 +50,7 @@ public class MixpanelOptions {
         this.mAutocaptureOptions = builder.mAutocaptureOptions;
         this.excludeProperties = builder.excludeProperties;
         this.hierarchicalGroups = builder.hierarchicalGroups;
+        this.heartbeatFlushOnBackground = builder.heartbeatFlushOnBackground;
     }
 
     public String getInstanceName() {
@@ -153,6 +155,15 @@ public class MixpanelOptions {
         return hierarchicalGroups;
     }
 
+    /**
+     * Returns whether open heartbeat sessions are sent when the app goes to the background.
+     *
+     * @see Builder#heartbeatFlushOnBackground(boolean)
+     */
+    public boolean isHeartbeatFlushOnBackground() {
+        return heartbeatFlushOnBackground;
+    }
+
     public static class Builder {
         private String instanceName;
         private boolean optOutTrackingDefault = false;
@@ -166,6 +177,7 @@ public class MixpanelOptions {
         private ProxyServerInteractor proxyServerInteractor;
         private Set<String> excludeProperties = Collections.emptySet();
         private boolean hierarchicalGroups = false;
+        private boolean heartbeatFlushOnBackground = false;
 
         public Builder() {
         }
@@ -448,6 +460,23 @@ public class MixpanelOptions {
          */
         public Builder hierarchicalGroups(boolean hierarchicalGroups) {
             this.hierarchicalGroups = hierarchicalGroups;
+            return this;
+        }
+
+        /**
+         * Sends every open heartbeat session when the app goes to the background.
+         *
+         * <p>Defaults to false: sessions stay open, so playback that continues in the background
+         * (picture-in-picture, audio) stays one session. A session the OS stops hearing from is
+         * sent once its timeout passes, and one cut short by a kill is sent on the next launch.
+         * Set this to true if your app has no background playback and you want sessions sent
+         * as soon as the user leaves.
+         *
+         * @param heartbeatFlushOnBackground true to send heartbeat sessions on background
+         * @return This Builder instance for chaining.
+         */
+        public Builder heartbeatFlushOnBackground(boolean heartbeatFlushOnBackground) {
+            this.heartbeatFlushOnBackground = heartbeatFlushOnBackground;
             return this;
         }
 

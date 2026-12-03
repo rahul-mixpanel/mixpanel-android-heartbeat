@@ -57,7 +57,8 @@ public final class HeartbeatOptions {
 
         /**
          * Your own id for the session, such as a player session id. Use it when two sessions can
-         * share an event name and content id. Defaults to an SDK-generated UUID.
+         * share an event name and content id, or pass the id of a running session (even an
+         * SDK-generated one) to add a beat to it. Defaults to an SDK-generated UUID.
          */
         public Builder heartbeatId(@Nullable String heartbeatId) {
             mHeartbeatId = heartbeatId == null || heartbeatId.isEmpty() ? null : heartbeatId;
